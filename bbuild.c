@@ -1166,10 +1166,14 @@ nova_clear_file_entry_data_blocks(struct super_block *sb,
 
 static int nova_traverse_file_inode_log(struct super_block *sb,
 					struct nova_inode *pi,
+					struct nova_inode *pm_pi,
 					struct nova_inode_info_header *sih,
 					struct task_ring *ring,
 					struct scan_bitmap *bm)
 {
+#if NOVA_CKPT
+	struct nova_sb_info *sbi = NOVA_SB(sb);
+#endif
 	char entry_copy[NOVA_MAX_ENTRY_LEN];
 	unsigned long base = 0;
 	unsigned long last_blocknr = 0, curr_last;
@@ -1180,7 +1184,10 @@ static int nova_traverse_file_inode_log(struct super_block *sb,
 	u64 curr_p;
 	u64 next;
 	u8 type;
-	u64 trans_curr;
+	unsigned long irq_flags = 0;
+	u64 trans_curr = 0;
+	bool has_file_write = false;
+	bool rolled_back = false;
 	bool loop_end = false;
 
 	btype = pi->i_blk_type;
@@ -1198,14 +1205,27 @@ static int nova_traverse_file_inode_log(struct super_block *sb,
 	entryc = (metadata_csum == 0) ? NULL : entry_copy;
 
 again:
+	trans_curr = 0;
+	has_file_write = false;
+	loop_end = false;
+	last_blocknr = 0;
+	sih->trans_id = 0;
+	sih->i_size = 0;
 	curr_p = pi->log_head;
 	nova_dbg_verbose("Log head 0x%llx, tail 0x%llx\n", curr_p,
 			 pi->log_tail);
+	if (curr_p == 0 && pi->log_tail == 0)
+		return 0;
+
 	if (curr_p == 0 || pi->log_tail == 0) {
 		nova_warn("NULL log pointer(s) in file inode %llu\n", ino);
 		pi->log_head = 0;
 		pi->log_tail = 0;
-		nova_flush_buffer(pi, sizeof(struct nova_inode), 1);
+		nova_memunlock_inode(sb, pm_pi, &irq_flags);
+		pm_pi->log_head = 0;
+		pm_pi->log_tail = 0;
+		nova_flush_buffer(pm_pi, sizeof(struct nova_inode), 1);
+		nova_memlock_inode(sb, pm_pi, &irq_flags);
 		return 0;
 	}
 
@@ -1214,7 +1234,6 @@ again:
 		set_bm(curr_p >> PAGE_SHIFT, bm, BM_4K);
 	}
 
-	// while (curr_p != pi->log_tail) {
 	while (true) {
 		if (goto_next_page(sb, curr_p)) {
 			curr_p = next_log_page(sb, curr_p);
@@ -1230,13 +1249,17 @@ again:
 		}
 
 		entry = (void *)nova_get_virt_addr_from_offset(sb, curr_p, 1);
+		type = nova_get_entry_type(entry);
+		if (type == 0) {
+			loop_end = true;
+			break;
+		}
 
 		if (metadata_csum == 0)
 			entryc = entry;
 		else if (!nova_verify_entry_csum(sb, entry, entryc))
 			return 0;
 
-		type = nova_get_entry_type(entryc);
 		switch (type) {
 		case SET_ATTR:
 			nova_ring_setattr_entry(sb, sih, SENTRY(entryc), ring,
@@ -1247,9 +1270,23 @@ again:
 			curr_p += sizeof(struct nova_link_change_entry);
 			break;
 		case FILE_WRITE:
-			if (WENTRY(entryc)->trans_id != sih->trans_id) {
-				sih->trans_id = WENTRY(entry)->trans_id;
+#if NOVA_VERIFY_ENTRY_CSUM
+			if (metadata_csum == 0 &&
+			    !nova_check_file_write_entry_csum(WENTRY(entryc))) {
+				nova_info(
+					"parfs_recovery: corrupt FILE_WRITE entry csum at %#llx (ino %llu), discarding tail\n",
+					curr_p, ino);
+				*(u8 *)entry = 0;
+				nova_flush_buffer(entry, CACHELINE_SIZE, 1);
+				loop_end = true;
+				break;
+			}
+#endif
+			if (!has_file_write ||
+			    WENTRY(entryc)->trans_id != sih->trans_id) {
+				sih->trans_id = WENTRY(entryc)->trans_id;
 				trans_curr = curr_p;
+				has_file_write = true;
 			}
 			curr_last = nova_traverse_file_write_entry(
 				sb, sih, WENTRY(entry), WENTRY(entryc), ring,
@@ -1270,25 +1307,35 @@ again:
 			break;
 	}
 	if (curr_p != pi->log_tail) {
-		nova_dbg_verbose("%s: pi tail corrupt\n", __func__);
-		// restore tail
+		nova_info("parfs_recovery: restored log_tail for ino %llu to %#llx (was %#llx)\n",
+			  ino, curr_p, pi->log_tail);
 		pi->log_tail = curr_p;
-		nova_update_tail(pi, curr_p, 1);
+		nova_memunlock_inode(sb, pm_pi, &irq_flags);
+		nova_update_tail(pm_pi, curr_p, 1);
+		nova_memlock_inode(sb, pm_pi, &irq_flags);
 	}
 
-	if (sih->ckpt_id != sih->trans_id) {
-		nova_dbg_verbose("%s: check latest trans: %llu\n", __func__, sih->trans_id);
-		// check last trans data blocks
+	if (has_file_write && sih->ckpt_id == sih->trans_id) {
+		if (ino >= NOVA_NORMAL_INODE_START)
+			nova_info("parfs_recovery: ckpt hit ino %llu trans_id %llu, skip data verify\n",
+				  ino, sih->trans_id);
+		pi->recovery_latest_trans_invalid = 0;
+		nova_memunlock_inode(sb, pm_pi, &irq_flags);
+		pm_pi->recovery_latest_trans_invalid = 0;
+		nova_flush_buffer(&pm_pi->recovery_latest_trans_invalid, sizeof(u32), 1);
+		nova_memlock_inode(sb, pm_pi, &irq_flags);
+	} else if (has_file_write && sih->ckpt_id != sih->trans_id) {
 		u64 tmp = trans_curr;
 		bool invalid = false;
+		bool verified_any = false;
 		loop_end = false;
-		nova_dbg_verbose("%s: trans_curr: %#llx, curr: %#llx\n", __func__, trans_curr, curr_p);
+		nova_dbg_verbose("%s: trans_curr: %#llx, curr: %#llx\n", __func__,
+				 trans_curr, curr_p);
 		while (tmp != curr_p) {
-			if (goto_next_page(sb, tmp)) {
+			if (goto_next_page(sb, tmp))
 				tmp = next_log_page(sb, tmp);
-			}
-			entry = (void *)nova_get_virt_addr_from_offset(sb, tmp,
-								       1);
+
+			entry = (void *)nova_get_virt_addr_from_offset(sb, tmp, 1);
 			type = nova_get_entry_type(entry);
 			switch (type) {
 			case SET_ATTR:
@@ -1298,14 +1345,14 @@ again:
 				tmp += sizeof(struct nova_link_change_entry);
 				break;
 			case FILE_WRITE:
-				if (!nova_vaild_data_csum(sb, sih, entry)) {
-					// csum corrupt, roll back whole transaction
-					nova_dbg_verbose(
-						"%s: data csum corrupt, roll back whole transaction\n",
-						__func__);
-					invalid = true;
-					loop_end = true;
-					break;
+				if (data_csum > 0 &&
+				    (WENTRY(entry)->padding & NOVA_ENTRY_DATA_CSUM_VALID)) {
+					verified_any = true;
+					if (!nova_vaild_data_csum(sb, sih, entry)) {
+						invalid = true;
+						loop_end = true;
+						break;
+					}
 				}
 				tmp += sizeof(struct nova_file_write_entry);
 				break;
@@ -1313,57 +1360,73 @@ again:
 				tmp += sizeof(struct nova_mmap_entry);
 				break;
 			default:
-				// nova_dbg_verbose("\n");
 				loop_end = true;
 				break;
 			}
 			if (loop_end)
 				break;
 		}
-		if (invalid) {
-			nova_dbg_verbose("%s: inode %lu is invalid\n", __func__,
-					 sih->ino);
-			pi->recovery_latest_trans_invalid = 1;
-			nova_flush_buffer(&pi->recovery_latest_trans_invalid,
-					  sizeof(u32), 0);
+		if (!invalid) {
+			pi->recovery_latest_trans_invalid = 0;
+			nova_memunlock_inode(sb, pm_pi, &irq_flags);
+			pm_pi->recovery_latest_trans_invalid = 0;
+			nova_flush_buffer(&pm_pi->recovery_latest_trans_invalid, sizeof(u32), 1);
+			nova_memlock_inode(sb, pm_pi, &irq_flags);
+			if (verified_any && ino >= NOVA_NORMAL_INODE_START)
+				nova_info("parfs_recovery: verified latest trans ino %llu trans_id %llu OK\n",
+					  ino, sih->trans_id);
+		} else if (!rolled_back) {
+			rolled_back = true;
+			nova_info("parfs_recovery: rollback invalid trans ino %llu trans_id %llu (trans_curr=%#llx -> curr_p=%#llx)\n",
+				  ino, sih->trans_id, trans_curr, curr_p);
+			pi->recovery_latest_trans_invalid = 0;
+			nova_memunlock_inode(sb, pm_pi, &irq_flags);
+			pm_pi->recovery_latest_trans_invalid = 0;
+			nova_flush_buffer(&pm_pi->recovery_latest_trans_invalid, sizeof(u32), 1);
+			nova_memlock_inode(sb, pm_pi, &irq_flags);
 			tmp = trans_curr;
 			loop_end = false;
 			while (tmp != curr_p) {
-				if (goto_next_page(sb, tmp)) {
+				if (goto_next_page(sb, tmp))
 					tmp = next_log_page(sb, tmp);
-				}
-				entry = (void *)nova_get_virt_addr_from_offset(
-					sb, tmp, 1);
-				type = nova_get_entry_type(entry);
 
+				entry = (void *)nova_get_virt_addr_from_offset(sb, tmp, 1);
+				type = nova_get_entry_type(entry);
 				switch (type) {
 				case SET_ATTR:
-					tmp += sizeof(
-						struct nova_setattr_logentry);
+					*(u8 *)entry = 0;
+					nova_flush_buffer(entry, CACHELINE_SIZE, 1);
+					tmp += sizeof(struct nova_setattr_logentry);
 					break;
 				case LINK_CHANGE:
-					tmp += sizeof(
-						struct nova_link_change_entry);
+					*(u8 *)entry = 0;
+					nova_flush_buffer(entry, CACHELINE_SIZE, 1);
+					tmp += sizeof(struct nova_link_change_entry);
 					break;
 				case FILE_WRITE:
-					// free data blocks, remove from nvmm_array is enough
-					nova_clear_file_entry_data_blocks(
-						sb, sih, entry, entry, ring,
-						base);
-					tmp += sizeof(
-						struct nova_file_write_entry);
+					*(u8 *)entry = 0;
+					nova_flush_buffer(entry, CACHELINE_SIZE, 1);
+					tmp += sizeof(struct nova_file_write_entry);
 					break;
 				case MMAP_WRITE:
+					*(u8 *)entry = 0;
+					nova_flush_buffer(entry, CACHELINE_SIZE, 1);
 					tmp += sizeof(struct nova_mmap_entry);
 					break;
 				default:
-					// nova_dbg_verbose("\n");
 					loop_end = true;
 					break;
 				}
 				if (loop_end)
 					break;
 			}
+			pi->log_tail = trans_curr;
+			nova_memunlock_inode(sb, pm_pi, &irq_flags);
+			nova_update_tail(pm_pi, trans_curr, 1);
+			nova_memlock_inode(sb, pm_pi, &irq_flags);
+			memset(ring->nvmm_array, 0, sizeof(u64) * MAX_PGOFF);
+			memset(ring->entry_array, 0, sizeof(u64) * MAX_PGOFF);
+			goto again;
 		}
 	}
 
@@ -1393,6 +1456,7 @@ static int nova_recover_inode_pages(struct super_block *sb,
 				    struct nova_inode_info_header *sih,
 				    struct task_ring *ring,
 				    struct nova_inode *pi,
+				    struct nova_inode *pm_pi,
 				    struct scan_bitmap *bm)
 {
 	unsigned long nova_ino;
@@ -1420,7 +1484,7 @@ static int nova_recover_inode_pages(struct super_block *sb,
 		/* Fall through */
 	default:
 		/* In case of special inode, walk the log */
-		nova_traverse_file_inode_log(sb, pi, sih, ring, bm);
+		nova_traverse_file_inode_log(sb, pi, pm_pi, sih, ring, bm);
 		break;
 	}
 
@@ -1598,7 +1662,7 @@ static int failure_thread_func(void *data)
 				}
 
 				nova_recover_inode_pages(sb, &sih, ring,
-							 &fake_pi,
+							 &fake_pi, pi,
 							 global_bm[cpuid]);
 				nova_failure_update_inodetree(sb, pi, &ino_low,
 							      &ino_high);
@@ -1695,7 +1759,7 @@ static int nova_failure_recovery_crawl(struct super_block *sb)
 		return ret;
 	}
 
-	nova_recover_inode_pages(sb, &sih, &task_rings[0], &fake_pi,
+	nova_recover_inode_pages(sb, &sih, &task_rings[0], &fake_pi, pi,
 				 global_bm[0]);
 
 	return ret;

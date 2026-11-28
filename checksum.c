@@ -211,6 +211,30 @@ out:
 	return;
 }
 
+u32 nova_calc_file_write_entry_csum(const struct nova_file_write_entry *entry)
+{
+	u32 csum;
+	size_t pad_off = offsetof(struct nova_file_write_entry, padding);
+	size_t pad_len = offsetof(struct nova_file_write_entry, invalid_pages) - pad_off;
+	size_t mid_off = offsetof(struct nova_file_write_entry, mtime);
+	size_t mid_len = offsetof(struct nova_file_write_entry, csum) - mid_off;
+
+	csum = nova_crc32c(NOVA_INIT_CSUM, (const u8 *)entry, 1);
+	csum = nova_crc32c(csum, (const u8 *)entry + pad_off, pad_len);
+	csum = nova_crc32c(csum, (const u8 *)entry + mid_off, mid_len);
+	return csum;
+}
+
+void nova_set_file_write_entry_csum(struct nova_file_write_entry *entry)
+{
+	entry->csum = cpu_to_le32(nova_calc_file_write_entry_csum(entry));
+}
+
+bool nova_check_file_write_entry_csum(const struct nova_file_write_entry *entry)
+{
+	return le32_to_cpu(entry->csum) == nova_calc_file_write_entry_csum(entry);
+}
+
 int nova_update_alter_entry(struct super_block *sb, void *entry)
 {
 	struct nova_sb_info *sbi = NOVA_SB(sb);

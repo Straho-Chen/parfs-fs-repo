@@ -476,9 +476,10 @@ int nova_protect_file_data(struct super_block *sb, struct inode *inode,
 			if (metadata_csum == 0)
 				entryc = entry;
 #if NOVA_VERIFY_ENTRY_CSUM
-			else if (!nova_verify_entry_csum(sb, entry, entryc))
+			else if (!nova_verify_entry_csum(sb, entry, entryc)) {
 				ret = -EIO;
-			goto out;
+				goto out;
+			}
 #else
 #if NOVA_ENTRY_IN_MEM
 			else if (!nova_get_entry_copy(sb, entry, entryc)) {
@@ -586,9 +587,10 @@ eblk:
 			if (metadata_csum == 0)
 				entryc = entry;
 #if NOVA_VERIFY_ENTRY_CSUM
-			else if (!nova_verify_entry_csum(sb, entry, entryc))
+			else if (!nova_verify_entry_csum(sb, entry, entryc)) {
 				ret = -EIO;
-			goto out;
+				goto out;
+			}
 #else
 #if NOVA_ENTRY_IN_MEM
 			else if (!nova_get_entry_copy(sb, entry, entryc)) {
@@ -1037,7 +1039,8 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 		if (offset || ((offset + bytes) & (PAGE_SIZE - 1)) != 0) {
 			if (hole_fill) {
 				// new block allocated, if offset == 0, we don't need to fill 0 on tail use append here
-				if (fair_new && offset == 0) {
+				if (fair_new && offset == 0 &&
+				    (pos + bytes >= inode->i_size)) {
 					append = true;
 				} else {
 					append = false;
@@ -1155,7 +1158,7 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 		}
 		copied = bytes;
 
-		if (cur_loop_dele) {
+		if (cur_loop_dele && aligned_num_blocks > 0) {
 			nova_dbg_verbose(
 				"%s: cal data csum, pos: %llu, len: %lu\n",
 				__func__, pos, len);
@@ -1166,12 +1169,12 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 						       bd_data_csum_time);
 #if NOVA_KERNEL_COPY_USER_BUFFER
 				ret = nova_protect_file_data(
-					sb, inode, pos,
+					sb, inode, pos + head,
 					aligned_num_blocks << PAGE_SHIFT,
 					ubuf_copy + head, blocknr);
 #else
 				ret = nova_protect_file_data(
-					sb, inode, pos,
+					sb, inode, pos + head,
 					aligned_num_blocks << PAGE_SHIFT,
 					(char *)(buf + head), blocknr);
 #endif
@@ -1202,6 +1205,9 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 						   epoch_id, start_blk,
 						   allocated, blocknr, time,
 						   file_size);
+			if (cur_loop_dele && aligned_num_blocks > 0 && !head && !tail &&
+			    (data_csum > 0 || data_parity > 0))
+				entry_data.padding |= NOVA_ENTRY_DATA_CSUM_VALID;
 
 // ret = nova_append_file_write_entry(
 // 	sb, pi, inode, &entry_data, &update);
@@ -1245,12 +1251,18 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 				__func__, atomic_update, entry->size,
 				file_size);
 			if (atomic_update == 1 && entry->size != file_size) {
-				// TODO: in the POSIX mode, cksum should exclude size feild
-				// TODO: file_size might be changed to the [pgoff, pgoff+size]
+				entry->padding &= ~NOVA_ENTRY_DATA_CSUM_VALID;
 				entry->size = file_size;
+#if NOVA_VERIFY_ENTRY_CSUM
+				if (metadata_csum == 0)
+					nova_set_file_write_entry_csum(entry);
+				nova_flush_buffer(entry, sizeof(struct nova_file_write_entry), 1);
+#else
 				nova_flush_buffer(&entry->size, sizeof(u64), 1);
+#endif
 				meta_written += sizeof(u64);
 			} else {
+				entry->padding &= ~NOVA_ENTRY_DATA_CSUM_VALID;
 				// otherwise, start a transaction
 				entry_info.type = FILE_WRITE;
 				entry_info.epoch_id = epoch_id;

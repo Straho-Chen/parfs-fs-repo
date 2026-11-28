@@ -1252,7 +1252,7 @@ static void nova_put_super(struct super_block *sb)
 	nova_agents_fini();
 	nova_fini_ring_buffers();
 #if NOVA_CKPT
-	nova_ckpt_thread_fini();
+	nova_ckpt_thread_fini(sb);
 #endif
 
 	if (measure_timing || measure_meta_timing) {

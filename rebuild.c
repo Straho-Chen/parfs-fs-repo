@@ -379,12 +379,11 @@ nova_rebuild_handle_write_entry(struct super_block *sb, struct nova_inode *pi,
 		 * call free later
 		 */
 		nova_assign_write_entry(sb, sih, entry, entryc, false);
-	}
-
-	if (entryc->trans_id >= reb->trans_id) {
-		nova_rebuild_file_time_and_size(sb, reb, entryc->mtime,
-						entryc->mtime, entryc->size);
-		reb->trans_id = entryc->trans_id;
+		if (entryc->trans_id >= reb->trans_id) {
+			nova_rebuild_file_time_and_size(sb, reb, entryc->mtime,
+							entryc->mtime, entryc->size);
+			reb->trans_id = entryc->trans_id;
+		}
 	}
 
 	if (entryc->updating)
@@ -443,8 +442,6 @@ static int nova_rebuild_file_inode_tree(struct super_block *sb,
 	u64 curr_p;
 	u8 type;
 	int ret;
-	u64 trans_curr;
-	int latest_trans_valid = !pi->recovery_latest_trans_invalid;
 
 	NOVA_START_TIMING(rebuild_file_t, rebuild_time);
 	nova_dbg_verbose("Rebuild file inode %llu tree\n", ino);
@@ -455,8 +452,8 @@ static int nova_rebuild_file_inode_tree(struct super_block *sb,
 		goto out;
 
 	curr_p = sih->log_head;
-	// if (curr_p == 0 && sih->log_tail == 0)
-	// 	goto out;
+	if (curr_p == 0 && sih->log_tail == 0)
+		goto out;
 	if (curr_p == 0 || sih->log_tail == 0) {
 		nova_warn("NULL log pointer(s) in file inode %llu\n", ino);
 		pi->log_head = 0;
@@ -520,13 +517,6 @@ static int nova_rebuild_file_inode_tree(struct super_block *sb,
 			break;
 		case FILE_WRITE:
 			entry = (struct nova_file_write_entry *)addr;
-			if (latest_trans_valid) {
-				// latest trans valid, need to free overlapping old entry
-				if (entry->trans_id != sih->trans_id) {
-					sih->trans_id = entry->trans_id;
-					trans_curr = curr_p;
-				}
-			}
 			nova_rebuild_handle_write_entry(sb, pi, sih, reb, entry,
 							WENTRY(entryc));
 			curr_p += sizeof(struct nova_file_write_entry);
@@ -542,22 +532,6 @@ static int nova_rebuild_file_inode_tree(struct super_block *sb,
 			NOVA_ASSERT(0);
 			curr_p += sizeof(struct nova_file_write_entry);
 			break;
-		}
-	}
-
-	if (latest_trans_valid) {
-		while (trans_curr != curr_p) {
-			if (goto_next_page(sb, trans_curr)) {
-				trans_curr = next_log_page(sb, trans_curr);
-			}
-			entry = (void *)nova_get_virt_addr_from_offset(
-				sb, trans_curr, 1);
-			type = nova_get_entry_type(entry);
-			if (type == FILE_WRITE) {
-				nova_assign_write_entry(sb, sih, entry, entryc,
-							true);
-			}
-			trans_curr += sizeof(struct nova_file_write_entry);
 		}
 	}
 

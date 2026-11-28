@@ -564,7 +564,7 @@ static ssize_t do_dax_mapping_read(struct file *filp, char __user *buf,
 			copied += (nr - left);
 			offset += (nr - left);
 			index += offset >> data_bits;
-			offset &= ~blocksize_mask;
+			offset &= blocksize_mask;
 			continue;
 		}
 
@@ -1047,6 +1047,8 @@ static ssize_t do_nova_cow_file_write(struct file *filp, const char __user *buf,
 		nova_init_file_write_entry(sb, sih, &entry_data, epoch_id,
 					   start_blk, allocated, blocknr, time,
 					   file_size);
+		if (cur_loop_dele && (data_csum > 0 || data_parity > 0))
+			entry_data.padding |= NOVA_ENTRY_DATA_CSUM_VALID;
 
 /* write entry to pm; Jm and M */
 /* may do gc here */
