@@ -380,6 +380,11 @@ static int nova_update_log_entry(struct super_block *sb, struct inode *inode,
 		if (entry_info->inplace)
 			nova_update_write_entry(sb, entry, entry_info);
 		else {
+			if (parfs_crash_should_fire(PARFS_CP_JM_PARTIAL)) {
+				memcpy(entry, entry_info->data, 32);
+				nova_flush_buffer(entry, 32, 1);
+				parfs_crash_trigger(PARFS_CP_JM_PARTIAL);
+			}
 			// small data, use memcpy+flush
 			memcpy(entry, entry_info->data,
 			       sizeof(struct nova_file_write_entry));

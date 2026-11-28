@@ -43,6 +43,7 @@
 #include <linux/iomap.h>
 #include <linux/crc32c.h>
 #include <linux/xxhash.h>
+#include "crash_inject.h"
 #include <asm/tlbflush.h>
 #include <linux/version.h>
 #include <linux/pfn_t.h>

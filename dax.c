@@ -1158,6 +1158,13 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 		}
 		copied = bytes;
 
+		if (cur_loop_dele &&
+		    parfs_crash_should_fire(PARFS_CP_AFTER_D_BEFORE_CK)) {
+			if (is_dele)
+				nova_complete_delegation(issued_cnt, completed_cnt);
+			parfs_crash_trigger(PARFS_CP_AFTER_D_BEFORE_CK);
+		}
+
 		if (cur_loop_dele && aligned_num_blocks > 0) {
 			nova_dbg_verbose(
 				"%s: cal data csum, pos: %llu, len: %lu\n",
@@ -1185,6 +1192,8 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 				if (ret)
 					goto out;
 			}
+			if (parfs_crash_should_fire(PARFS_CP_AFTER_CK_BEFORE_JM))
+				parfs_crash_trigger(PARFS_CP_AFTER_CK_BEFORE_JM);
 		}
 
 		// restore blocknr
@@ -1322,6 +1331,12 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 	inode->i_blocks = sih->i_blocks;
 
 	if (update_log) {
+		if (parfs_crash_should_fire(PARFS_CP_AFTER_JM_BEFORE_JC)) {
+			if (is_dele)
+				nova_complete_delegation(issued_cnt,
+							 completed_cnt);
+			parfs_crash_trigger(PARFS_CP_AFTER_JM_BEFORE_JC);
+		}
 		nova_memunlock_inode(sb, pi, &irq_flags);
 		NOVA_START_META_TIMING(bd_meta_write_t, bd_meta_write_time);
 #if NOVA_INODE_IN_MEM
@@ -1333,6 +1348,13 @@ ssize_t do_nova_inplace_file_write(struct file *filp, const char __user *buf,
 		nova_memlock_inode(sb, pi, &irq_flags);
 		NOVA_STATS_ADD(inplace_new_blocks, 1);
 	}
+
+	if (is_dele && parfs_crash_should_fire(PARFS_CP_AFTER_JC_DROP_D))
+		parfs_crash_trigger(PARFS_CP_AFTER_JC_DROP_D);
+	if (is_dele && parfs_crash_should_fire(PARFS_CP_AFTER_JC_PARTIAL_D))
+		parfs_crash_trigger(PARFS_CP_AFTER_JC_PARTIAL_D);
+	if (!is_dele && parfs_crash_should_fire(PARFS_CP_FALLBACK_ORDERED))
+		parfs_crash_trigger(PARFS_CP_FALLBACK_ORDERED);
 
 	ret = written;
 	NOVA_STATS_ADD(inplace_write_breaks, step);
@@ -1352,6 +1374,9 @@ out:
 		nova_complete_delegation(issued_cnt, completed_cnt);
 	NOVA_END_META_TIMING(bd_wait_complete_t, fini_delegation_time);
 	NOVA_END_TIMING(fini_delegation_w_t, fini_delegation_time);
+
+	if (ret > 0 && parfs_crash_should_fire(PARFS_CP_AFTER_ALL_BEFORE_CKPT))
+		parfs_crash_trigger(PARFS_CP_AFTER_ALL_BEFORE_CKPT);
 
 #if NOVA_CKPT
 	struct nova_ckpt_entry ckpt_entry;

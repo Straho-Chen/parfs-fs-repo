@@ -52,6 +52,9 @@ void nova_write_ckpt_entry(struct nova_ckpt *ckpt,
 		// insert
 		radix_tree_insert(&ckpt->tree, entry->ino, entry_in_nvm);
 	}
+	if (entry->ino >= NOVA_NORMAL_INODE_START &&
+	    parfs_crash_should_fire(PARFS_CP_AFTER_CKPT))
+		parfs_crash_trigger(PARFS_CP_AFTER_CKPT);
 }
 
 u64 nova_get_ckpt_id(struct nova_ckpt *ckpt, u64 ino)

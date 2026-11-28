@@ -5,7 +5,7 @@
 KDIR ?= /lib/modules/`uname -r`/build
 BDIR ?= $(CURDIR)/build
 BDIR_MAKEFILE ?= $(BDIR)/Makefile
-MCONFIG = CONFIG_PCI_RING_BUFFER=m
+MCONFIG = CONFIG_PCI_RING_BUFFER=m CRASH_INJECT=$(CRASH_INJECT)
 
 default: $(BDIR_MAKEFILE)
 	$(MAKE) -C $(KDIR) M=$(BDIR) src=$(CURDIR) $(MCONFIG)

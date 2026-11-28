@@ -260,6 +260,13 @@ static void do_write_request(struct mm_struct *mm, unsigned long kaddr,
 
 	NOVA_START_TIMING(agent_memcpy_w_t, memcpy_time);
 
+	if (parfs_crash_should_drop_data())
+		goto out;
+	bytes = parfs_crash_limit_data_len(bytes);
+	if (bytes == 0)
+		goto out;
+	frag = bytes / NOVA_AGENT_FRAG_SIZE;
+
 #if !NOVA_KERNEL_COPY_USER_BUFFER
 	for (i = 0; i < tasks_index; i++) {
 		nova_dbg_delegation("%s: uaddr: %lx, size: %ld, kaddr: %lx\n",

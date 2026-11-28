@@ -74,7 +74,7 @@
 
 #define NOVA_DELE_THREAD_SLEEP 0
 
-#define NOVA_VERIFY_ENTRY_CSUM 0
+#define NOVA_VERIFY_ENTRY_CSUM 1
 
 #define NOVA_XXHASH_CSUM 0
 
@@ -89,6 +89,6 @@
 #define NOVA_ENTRY_IN_MEM 1
 #define NOVA_INODE_IN_MEM 0
 
-#define NOVA_CKPT 0
+#define NOVA_CKPT 1
 
 #endif /* __NOVA_CONFIG_H_ */
