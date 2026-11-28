@@ -29,7 +29,7 @@ void nova_write_ckpt_entry(struct nova_ckpt *ckpt,
 			      entry->ino, (u64)entry_in_nvm);
 		entry_in_nvm->latest_trans_id = entry->latest_trans_id;
 		nova_flush_buffer(&entry_in_nvm->latest_trans_id, sizeof(u64),
-				  0);
+				  1);
 	} else {
 		// alloc
 		nova_dbg_ckpt("%s: not found previous, alloc\n", __func__);
@@ -43,10 +43,11 @@ void nova_write_ckpt_entry(struct nova_ckpt *ckpt,
 			nova_get_virt_addr_from_offset(ckpt->sb, curr, 1);
 		entry_in_nvm->ino = entry->ino;
 		entry_in_nvm->latest_trans_id = entry->latest_trans_id;
-		nova_flush_buffer(entry, size, 0);
+		nova_flush_buffer(entry_in_nvm, size, 1);
 		curr += size;
 		ckpt->pi->log_tail = curr;
 		nova_flush_buffer(&ckpt->pi->log_tail, CACHELINE_SIZE, 1);
+		ckpt->sih->log_tail = curr;
 
 		// insert
 		radix_tree_insert(&ckpt->tree, entry->ino, entry_in_nvm);
@@ -167,6 +168,8 @@ void nova_ckpt_restore(struct super_block *sb)
 	size_t size = sizeof(struct nova_ckpt_entry);
 	struct nova_ckpt_entry *entry;
 	curr = sih->log_head;
+	if (curr == 0 || sih->log_tail == 0)
+		return;
 	while (curr != sih->log_tail) {
 		if (is_last_entry(curr, size))
 			curr = next_log_page(sb, curr);
@@ -202,13 +205,14 @@ int nova_init_ckpt_thread(struct super_block *sb)
 	nova_ckpt_task =
 		kthread_create_on_node(nova_ckpt_thread, sbi->ckpt, 0, name);
 
-	int target_cpu = socket_cpu[0][nova_dele_thrds];
-	kthread_bind(nova_ckpt_task, target_cpu);
-
 	if (IS_ERR(nova_ckpt_task)) {
 		ret = PTR_ERR(nova_ckpt_task);
+		nova_ckpt_task = NULL;
 		goto error;
 	}
+
+	int target_cpu = socket_cpu[0][nova_dele_thrds];
+	kthread_bind(nova_ckpt_task, target_cpu);
 
 	wake_up_process(nova_ckpt_task);
 
@@ -220,16 +224,23 @@ int nova_init_ckpt_thread(struct super_block *sb)
 
 error:
 	cpu_topology_free(socket_cpu);
-	nova_ckpt_thread_fini();
+	nova_ckpt_thread_fini(sb);
 
 	return -ENOMEM;
 }
 
-void nova_ckpt_thread_fini(void)
+void nova_ckpt_thread_fini(struct super_block *sb)
 {
+	struct nova_sb_info *sbi = NOVA_SB(sb);
 	if (nova_ckpt_task) {
 		int ret;
+		if (sbi && sbi->ckpt) {
+			unsigned long wait_cnt = 0;
+			while (!kfifo_is_empty(&sbi->ckpt->ring) && wait_cnt++ < 1000000)
+				cond_resched();
+		}
 		if ((ret = kthread_stop(nova_ckpt_task)))
 			nova_info("kthread_stop task returned error %d\n", ret);
+		nova_ckpt_task = NULL;
 	}
 }

@@ -1093,6 +1093,9 @@ int nova_recovery(struct super_block *sb);
 
 /* checksum.c */
 void nova_update_entry_csum(void *entry);
+u32 nova_calc_file_write_entry_csum(const struct nova_file_write_entry *entry);
+void nova_set_file_write_entry_csum(struct nova_file_write_entry *entry);
+bool nova_check_file_write_entry_csum(const struct nova_file_write_entry *entry);
 int nova_update_block_csum(struct super_block *sb, unsigned long bytes,
 			   unsigned long start_blknr, u8 *strp_ptr, int zero);
 int nova_update_alter_entry(struct super_block *sb, void *entry);

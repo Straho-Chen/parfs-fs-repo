@@ -295,7 +295,12 @@ static int nova_update_write_entry(struct super_block *sb,
 	entry->mtime = cpu_to_le32(entry_info->time);
 	entry->size = cpu_to_le64(entry_info->file_size);
 	entry->updating = 0;
-	nova_update_entry_csum(entry);
+#if NOVA_VERIFY_ENTRY_CSUM
+	if (metadata_csum == 0)
+		nova_set_file_write_entry_csum(entry);
+	else
+#endif
+		nova_update_entry_csum(entry);
 	return 0;
 }
 
@@ -935,11 +940,18 @@ int nova_assign_write_entry(struct super_block *sb,
 				 * second time, old_entry is different from start_old_entry means we have a new one to free
 				 * so free the old one and store the new one to count the pages need to free
 				 */
-				if (start_old_entry && free)
-					insert_old_entry(sih,
-							 (u64)start_old_entry,
-							 start_old_pgoff,
-							 num_free);
+				if (start_old_entry) {
+					if (start_old_entry != entry)
+						nova_invalidate_write_entry(
+							sb, start_old_entry,
+							1, 0);
+					if (free)
+						insert_old_entry(
+							sih,
+							(u64)start_old_entry,
+							start_old_pgoff,
+							num_free);
+				}
 
 				start_old_entry = old_entry;
 				start_old_pgoff = curr_pgoff;
@@ -962,9 +974,13 @@ int nova_assign_write_entry(struct super_block *sb,
 		}
 	}
 
-	if (start_old_entry && free)
-		insert_old_entry(sih, (u64)start_old_entry, start_old_pgoff,
-				 num_free);
+	if (start_old_entry) {
+		if (start_old_entry != entry)
+			nova_invalidate_write_entry(sb, start_old_entry, 1, 0);
+		if (free)
+			insert_old_entry(sih, (u64)start_old_entry,
+					 start_old_pgoff, num_free);
+	}
 
 out:
 	NOVA_END_TIMING(assign_t, assign_time);
@@ -1014,7 +1030,12 @@ int nova_append_file_write_entry(struct super_block *sb, struct nova_inode *pi,
 
 	NOVA_START_TIMING(append_file_entry_t, append_time);
 
-	nova_update_entry_csum(data);
+#if NOVA_VERIFY_ENTRY_CSUM
+	if (metadata_csum == 0)
+		nova_set_file_write_entry_csum(data);
+	else
+#endif
+		nova_update_entry_csum(data);
 
 	entry_info.type = FILE_WRITE;
 	entry_info.update = update;

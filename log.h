@@ -87,6 +87,8 @@ struct nova_file_write_entry {
 	__le32 csum;
 } __attribute((__packed__));
 
+#define NOVA_ENTRY_DATA_CSUM_VALID 0x1
+
 #define WENTRY(entry) ((struct nova_file_write_entry *)entry)
 
 /*
